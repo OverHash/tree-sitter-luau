@@ -1,9 +1,19 @@
-name: Create release
+name: Publish GitHub release
 
 on:
-  push:
-    tags: ["*"]
-  workflow_dispatch:
+  workflow_call:
+    inputs:
+      generate:
+        description: Generate the parser artifacts
+        default: false
+        type: boolean
+      release-body:
+        description: The body of the release notes
+        type: string
+      abi-version:
+        description: The tree-sitter ABI version
+        default: 15
+        type: number
 
 permissions:
   contents: write
@@ -15,23 +25,42 @@ jobs:
     name: Build release artifacts
     runs-on: ubuntu-latest
     env:
-      REPO_NAME: ${{ github.event.repository.name }}
+      REPO_NAME: ${{github.event.repository.name}}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
-
       - name: Set up tree-sitter CLI
         uses: tree-sitter/setup-action/cli@v2
-
+      - name: Install dependencies
+        run: |-
+          if jq -e "$JQ_SCRIPT" package.json >/dev/null; then
+            npm i --ignore-scripts --omit peer --omit optional
+          fi
+        env:
+          JQ_SCRIPT: >-
+            .dependencies + .devDependencies |
+            with_entries(select(
+            (.key | startswith("tree-sitter-"))
+            and (.key != "tree-sitter-cli")
+            )) | length > 0
+      - name: Generate parser
+        if: inputs.generate
+        shell: bash
+        run: |
+          while read -r grammar_dir; do
+            pushd "$grammar_dir"
+            tree-sitter generate
+            popd > /dev/null
+          done < <(jq -r '.grammars[].path // "."' tree-sitter.json)
+        env:
+          TREE_SITTER_ABI_VERSION: ${{inputs.abi-version}}
       - name: Build Wasm binaries
         shell: bash
         run: |-
           while read -r grammar_dir; do
             tree-sitter build --wasm "$grammar_dir"
           done < <(jq -r '.grammars[].path // "."' tree-sitter.json)
-
       - name: Create source code tarball
-        shell: bash
         run: |
           git ls-files > "$RUNNER_TEMP/files"
           while read -r src_dir; do
@@ -47,28 +76,17 @@ jobs:
             then "src"
             else "\(.path)/src"
             end
-
-      - name: Generate artifact attestations
-        id: attest
-        uses: actions/attest@v4
+      - name: Generate attestations
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             *.wasm
-            ${{ env.REPO_NAME }}.tar.gz
-
-      - name: Copy attestation bundle
-        run: cp "$ATTESTATION_PATH" "$REPO_NAME.attestation.json"
-        env:
-          ATTESTATION_PATH: ${{ steps.attest.outputs.bundle-path }}
-
-      - name: Create draft GitHub release
+            ${{env.REPO_NAME}}.tar.gz
+      - name: Create GitHub release
         run: |-
           RELEASE_NOTE="**NOTE:** Download \`$REPO_NAME.tar.gz\` for the *complete* source code."
-          gh release create "$GITHUB_REF_NAME" --draft *.wasm "$REPO_NAME.tar.gz" "$REPO_NAME.attestation.json" -n "$RELEASE_NOTE"
+          RELEASE_NOTE="${RELEASE_BODY}${RELEASE_BODY:+$'\n\n---\n\n'}${RELEASE_NOTE}"
+          gh release create "$GITHUB_REF_NAME" *.wasm "$REPO_NAME.tar.gz" -n "$RELEASE_NOTE"
         env:
-          GH_TOKEN: ${{ github.token }}
-
-      - name: Publish GitHub release
-        run: gh release edit "$GITHUB_REF_NAME" --draft=false
-        env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{github.token}}
+          RELEASE_BODY: ${{inputs.release-body}}
