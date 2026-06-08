@@ -1,6 +1,9 @@
 name: Publish GitHub release
 
 on:
+  push:
+    tags: ["*"]
+  workflow_dispatch:
   workflow_call:
     inputs:
       generate:
@@ -77,16 +80,28 @@ jobs:
             else "\(.path)/src"
             end
       - name: Generate attestations
-        uses: actions/attest-build-provenance@v4
+        id: attest
+        uses: actions/attest@v4
         with:
           subject-path: |
             *.wasm
             ${{env.REPO_NAME}}.tar.gz
-      - name: Create GitHub release
+
+      - name: Copy attestation bundle
+        run: cp "$ATTESTATION_PATH" "$REPO_NAME.attestation.json"
+        env:
+          ATTESTATION_PATH: ${{steps.attest.outputs.bundle-path}}
+
+      - name: Create draft GitHub release
         run: |-
           RELEASE_NOTE="**NOTE:** Download \`$REPO_NAME.tar.gz\` for the *complete* source code."
           RELEASE_NOTE="${RELEASE_BODY}${RELEASE_BODY:+$'\n\n---\n\n'}${RELEASE_NOTE}"
-          gh release create "$GITHUB_REF_NAME" *.wasm "$REPO_NAME.tar.gz" -n "$RELEASE_NOTE"
+          gh release create "$GITHUB_REF_NAME" --draft *.wasm "$REPO_NAME.tar.gz" "$REPO_NAME.attestation.json" -n "$RELEASE_NOTE"
         env:
           GH_TOKEN: ${{github.token}}
           RELEASE_BODY: ${{inputs.release-body}}
+
+      - name: Publish GitHub release
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false
+        env:
+          GH_TOKEN: ${{github.token}}
