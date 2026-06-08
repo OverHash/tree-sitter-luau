@@ -12,4 +12,63 @@ permissions:
 
 jobs:
   release:
-    uses: tree-sitter/workflows/.github/workflows/release.yml@main
+    name: Build release artifacts
+    runs-on: ubuntu-latest
+    env:
+      REPO_NAME: ${{ github.event.repository.name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up tree-sitter CLI
+        uses: tree-sitter/setup-action/cli@v2
+
+      - name: Build Wasm binaries
+        shell: bash
+        run: |-
+          while read -r grammar_dir; do
+            tree-sitter build --wasm "$grammar_dir"
+          done < <(jq -r '.grammars[].path // "."' tree-sitter.json)
+
+      - name: Create source code tarball
+        shell: bash
+        run: |
+          git ls-files > "$RUNNER_TEMP/files"
+          while read -r src_dir; do
+            printf '%s\n' >> "$RUNNER_TEMP/files" \
+              "$src_dir"/parser.c "$src_dir"/grammar.json \
+              "$src_dir"/node-types.json "$src_dir"/tree_sitter/*
+          done < <(jq -r "$JQ_SCRIPT" tree-sitter.json)
+          tar cvzf "$REPO_NAME.tar.gz" -T <(sort -u "$RUNNER_TEMP/files")
+        env:
+          JQ_SCRIPT: >-
+            .grammars[] |
+            if (.path? // ".") == "."
+            then "src"
+            else "\(.path)/src"
+            end
+
+      - name: Generate artifact attestations
+        id: attest
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            *.wasm
+            ${{ env.REPO_NAME }}.tar.gz
+
+      - name: Copy attestation bundle
+        run: cp "$ATTESTATION_PATH" "$REPO_NAME.attestation.json"
+        env:
+          ATTESTATION_PATH: ${{ steps.attest.outputs.bundle-path }}
+
+      - name: Create draft GitHub release
+        run: |-
+          RELEASE_NOTE="**NOTE:** Download \`$REPO_NAME.tar.gz\` for the *complete* source code."
+          gh release create "$GITHUB_REF_NAME" --draft *.wasm "$REPO_NAME.tar.gz" "$REPO_NAME.attestation.json" -n "$RELEASE_NOTE"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Publish GitHub release
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false
+        env:
+          GH_TOKEN: ${{ github.token }}
