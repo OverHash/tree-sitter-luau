@@ -81,7 +81,7 @@ jobs:
             end
       - name: Generate attestations
         id: attest
-        uses: actions/attest@v4
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             *.wasm
